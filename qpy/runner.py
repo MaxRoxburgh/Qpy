@@ -290,25 +290,32 @@ class RunController:
         python_path = resolve_interpreter(
             task.env or self.config.default_env, self.environments
         )
-        extra_vars = {**self.config.env_vars, **task.env_vars}
-        child_env = build_subprocess_env(
-            python_path, extra_vars=extra_vars, unbuffered=self.config.unbuffered
-        )
 
         # Pass the script as an absolute path so it is found regardless of the
         # working directory we launch it in.
         script_path = Path(task.path)
         abs_script = str(script_path.resolve())
 
+        # Working directory ("base path") precedence: the task's own setting,
+        # then the run-wide base directory, then the script's own folder. This
+        # is where relative files/folders/databases are created and read.
+        cwd = task.cwd or self.config.base_dir or str(script_path.resolve().parent)
+        cwd = str(Path(cwd).resolve())
+
+        pythonpath_prepend = [cwd] if self.config.add_cwd_to_pythonpath else None
+        extra_vars = {**self.config.env_vars, **task.env_vars}
+        child_env = build_subprocess_env(
+            python_path,
+            extra_vars=extra_vars,
+            unbuffered=self.config.unbuffered,
+            pythonpath_prepend=pythonpath_prepend,
+        )
+
         cmd = [python_path]
         if self.config.unbuffered:
             cmd.append("-u")
         cmd.append(abs_script)
         cmd.extend(task.args)
-
-        # Default working directory is the script's own folder, so scripts that
-        # read files next to themselves "just work". Override per task if needed.
-        cwd = task.cwd or str(script_path.resolve().parent)
 
         with self._cond:
             if self._cancel:

@@ -137,6 +137,13 @@ class RunConfig:
     log_root: str = "logs"
     unbuffered: bool = True
     env_vars: Dict[str, str] = field(default_factory=dict)
+    # Default working directory ("base path") for tasks that don't set their
+    # own ``cwd``. Scripts run from here, so relative file/folder/database
+    # paths resolve against it. ``None`` -> each script's own folder.
+    base_dir: Optional[str] = None
+    # Prepend each task's working directory to PYTHONPATH so ``import`` finds
+    # modules relative to the base path.
+    add_cwd_to_pythonpath: bool = True
 
     @property
     def effective_workers(self) -> int:
@@ -153,6 +160,8 @@ class RunConfig:
             "log_root": self.log_root,
             "unbuffered": self.unbuffered,
             "env_vars": dict(self.env_vars),
+            "base_dir": self.base_dir,
+            "add_cwd_to_pythonpath": self.add_cwd_to_pythonpath,
         }
 
     @classmethod
@@ -165,4 +174,6 @@ class RunConfig:
             log_root=data.get("log_root", "logs"),
             unbuffered=data.get("unbuffered", True),
             env_vars=dict(data.get("env_vars", {})),
+            base_dir=data.get("base_dir"),
+            add_cwd_to_pythonpath=data.get("add_cwd_to_pythonpath", True),
         )

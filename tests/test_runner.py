@@ -124,6 +124,60 @@ def test_disabled_task_is_skipped(tmp_path):
     assert active.status is Status.SUCCESS
 
 
+def test_base_dir_sets_working_directory(tmp_path):
+    base = tmp_path / "workarea"
+    base.mkdir()
+    # The script writes a file using a *relative* path; it should land in base.
+    script = ScriptTask(
+        path=_write(
+            tmp_path,
+            "writer.py",
+            """
+            import os
+            print('cwd', os.getcwd())
+            open('created_here.txt', 'w').close()
+            """,
+        )
+    )
+    cfg = RunConfig(base_dir=str(base), log_root=str(tmp_path / "logs"))
+    _run([script], cfg, tmp_path)
+
+    assert script.status is Status.SUCCESS
+    assert (base / "created_here.txt").exists()
+
+
+def test_per_task_cwd_overrides_base_dir(tmp_path):
+    base = tmp_path / "base"
+    override = tmp_path / "override"
+    base.mkdir()
+    override.mkdir()
+    script = ScriptTask(
+        path=_write(tmp_path, "w.py", "open('here.txt', 'w').close()"),
+        cwd=str(override),
+    )
+    cfg = RunConfig(base_dir=str(base), log_root=str(tmp_path / "logs"))
+    _run([script], cfg, tmp_path)
+
+    assert (override / "here.txt").exists()
+    assert not (base / "here.txt").exists()
+
+
+def test_base_dir_added_to_pythonpath(tmp_path):
+    base = tmp_path / "libarea"
+    base.mkdir()
+    (base / "mymod.py").write_text("VALUE = 'imported-ok'\n", encoding="utf-8")
+    # Script lives elsewhere but imports a module that only exists in base.
+    script = ScriptTask(
+        path=_write(tmp_path, "importer.py", "import mymod; print(mymod.VALUE)")
+    )
+    cfg = RunConfig(base_dir=str(base), add_cwd_to_pythonpath=True, log_root=str(tmp_path / "logs"))
+    _run([script], cfg, tmp_path)
+
+    assert script.status is Status.SUCCESS
+    out = (Path(script.log_dir) / "stdout.log").read_text(encoding="utf-8").strip()
+    assert out == "imported-ok"
+
+
 def test_cycle_detection():
     a = ScriptTask(path="a.py", name="a")
     b = ScriptTask(path="b.py", name="b")
