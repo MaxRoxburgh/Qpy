@@ -230,12 +230,16 @@ def build_subprocess_env(
     python_path: str,
     extra_vars: Optional[Dict[str, str]] = None,
     unbuffered: bool = True,
+    pythonpath_prepend: Optional[List[str]] = None,
 ) -> Dict[str, str]:
     """Build an environment dict that approximates ``conda activate``.
 
     We prepend the environment's key directories to ``PATH`` and set
     ``CONDA_PREFIX`` so that native libraries and console scripts inside the
     chosen environment are found, without requiring a full shell activation.
+
+    ``pythonpath_prepend`` entries are added to the front of ``PYTHONPATH`` so
+    that ``import`` statements resolve modules relative to a chosen base path.
     """
     env = os.environ.copy()
     exe = Path(python_path)
@@ -261,6 +265,13 @@ def build_subprocess_env(
 
     if unbuffered:
         env["PYTHONUNBUFFERED"] = "1"
+
+    if pythonpath_prepend:
+        existing = env.get("PYTHONPATH", "")
+        parts = [p for p in pythonpath_prepend if p]
+        if existing:
+            parts.append(existing)
+        env["PYTHONPATH"] = os.pathsep.join(parts)
 
     if extra_vars:
         env.update({str(k): str(v) for k, v in extra_vars.items()})

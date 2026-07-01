@@ -61,6 +61,16 @@ def _build_parser() -> argparse.ArgumentParser:
         help="run up to N scripts at once (default: sequential)",
     )
     run.add_argument("--env", "-e", help="default conda env name or python path")
+    run.add_argument(
+        "--base-dir",
+        "-b",
+        help="run scripts from this directory (relative paths/DBs resolve here)",
+    )
+    run.add_argument(
+        "--no-pythonpath",
+        action="store_true",
+        help="don't add the base directory to PYTHONPATH",
+    )
     run.add_argument("--log-dir", default="logs", help="root directory for logs (default: logs)")
     run.add_argument(
         "--stop-on-failure",
@@ -80,6 +90,12 @@ def _build_parser() -> argparse.ArgumentParser:
     envs.add_argument(
         "--versions", action="store_true", help="probe each interpreter for its version"
     )
+
+    # flags -------------------------------------------------------------
+    flags = sub.add_parser(
+        "flags", help="show the command-line arguments a script declares (argparse)"
+    )
+    flags.add_argument("script", help="path to a .py script")
 
     # gui ---------------------------------------------------------------
     sub.add_parser("gui", help="launch the graphical interface")
@@ -131,6 +147,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
         cfg.max_workers = max(1, args.parallel)
     if args.env is not None:
         cfg.default_env = args.env
+    if args.base_dir is not None:
+        cfg.base_dir = args.base_dir
+    if args.no_pythonpath:
+        cfg.add_cwd_to_pythonpath = False
     if args.log_dir is not None:
         cfg.log_root = args.log_dir
     if args.stop_on_failure:
@@ -185,6 +205,38 @@ def _cmd_envs(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_flags(args: argparse.Namespace) -> int:
+    from qpy.argspec import ArgspecError, extract_arguments
+
+    try:
+        specs = extract_arguments(args.script)
+    except ArgspecError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    if not specs:
+        print(f"No argparse arguments detected in {args.script}.")
+        return 0
+
+    print(f"Arguments declared by {args.script}:\n")
+    for spec in specs:
+        kind = "positional" if spec.positional else ", ".join(spec.option_strings)
+        bits = []
+        if spec.is_flag:
+            bits.append("flag")
+        if spec.required:
+            bits.append("required")
+        if spec.choices:
+            bits.append("choices=" + "/".join(spec.choices))
+        if spec.default not in (None, ""):
+            bits.append(f"default={spec.default}")
+        meta = f"  ({', '.join(bits)})" if bits else ""
+        print(f"  {kind}{meta}")
+        if spec.help:
+            print(f"      {spec.help}")
+    return 0
+
+
 def _cmd_gui(_args: argparse.Namespace) -> int:
     try:
         from qpy.gui import main as gui_main
@@ -209,6 +261,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return _cmd_run(args)
     if args.command == "envs":
         return _cmd_envs(args)
+    if args.command == "flags":
+        return _cmd_flags(args)
     if args.command == "gui":
         return _cmd_gui(args)
 

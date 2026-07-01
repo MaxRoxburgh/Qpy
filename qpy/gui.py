@@ -17,6 +17,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Dict, List, Optional
 
+from qpy.argspec import ArgSpec, ArgspecError, args_from_values, extract_arguments, values_from_args
 from qpy.environments import PythonEnv, discover_environments
 from qpy.models import PARALLEL, SEQUENTIAL, RunConfig, ScriptTask, Status
 from qpy.project import Project, load_project, save_project
@@ -123,6 +124,7 @@ class QpyApp:
         toolbar.pack(fill=tk.X, pady=(0, 6))
         ttk.Button(toolbar, text="Add scripts", command=self.add_scripts).pack(side=tk.LEFT)
         ttk.Button(toolbar, text="Edit", command=self.edit_selected).pack(side=tk.LEFT, padx=2)
+        ttk.Button(toolbar, text="Set flags…", command=self.set_flags_selected).pack(side=tk.LEFT, padx=2)
         ttk.Button(toolbar, text="Remove", command=self.remove_selected).pack(side=tk.LEFT, padx=2)
         ttk.Separator(toolbar, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6)
         ttk.Button(toolbar, text="▲ Up", command=lambda: self.move_selected(-1)).pack(side=tk.LEFT)
@@ -244,6 +246,19 @@ class QpyApp:
         ttk.Entry(row2, textvariable=self.logdir_var, width=28).pack(side=tk.LEFT, padx=2)
         ttk.Button(row2, text="…", width=3, command=self._browse_logdir).pack(side=tk.LEFT)
 
+        # Row 2b: base directory that scripts run from
+        row2b = ttk.Frame(bar)
+        row2b.pack(fill=tk.X, pady=(6, 0))
+        ttk.Label(row2b, text="Base directory (run scripts from):").pack(side=tk.LEFT)
+        self.basedir_var = tk.StringVar(value=self.config.base_dir or "")
+        ttk.Entry(row2b, textvariable=self.basedir_var, width=40).pack(side=tk.LEFT, padx=2)
+        ttk.Button(row2b, text="…", width=3, command=self._browse_basedir).pack(side=tk.LEFT)
+        ttk.Button(row2b, text="Clear", width=6,
+                   command=lambda: self.basedir_var.set("")).pack(side=tk.LEFT, padx=2)
+        self.pythonpath_var = tk.BooleanVar(value=self.config.add_cwd_to_pythonpath)
+        ttk.Checkbutton(row2b, text="Add to PYTHONPATH (for imports)",
+                        variable=self.pythonpath_var).pack(side=tk.LEFT, padx=8)
+
         # Row 3: run controls
         row3 = ttk.Frame(bar)
         row3.pack(fill=tk.X, pady=(6, 0))
@@ -359,6 +374,21 @@ class QpyApp:
             return
         task = self._task(selection[0])
         TaskEditor(self.root, self, task)
+
+    def set_flags_selected(self) -> None:
+        selection = self.tree.selection()
+        if not selection:
+            messagebox.showinfo("Set flags", "Select a script first.")
+            return
+        if len(selection) > 1:
+            messagebox.showinfo("Set flags", "Select a single script to set its flags.")
+            return
+        task = self._task(selection[0])
+        new_args = FlagsDialog.edit(self.root, task.path, task.args)
+        if new_args is not None:
+            task.args = new_args
+            self.refresh_tree()
+            self.status_var.set(f"Updated flags for {task.name}.")
 
     def _task(self, iid: str) -> ScriptTask:
         for task in self.tasks:
@@ -480,6 +510,8 @@ class QpyApp:
         self.config.unbuffered = self.unbuffered_var.get()
         self.config.log_root = self.logdir_var.get() or "logs"
         self.config.default_env = self._env_label_to_id.get(self.env_combo.get())
+        self.config.base_dir = self.basedir_var.get().strip() or None
+        self.config.add_cwd_to_pythonpath = self.pythonpath_var.get()
 
     def run(self) -> None:
         if self.controller and self.controller.is_running():
@@ -591,6 +623,11 @@ class QpyApp:
         if chosen:
             self.logdir_var.set(chosen)
 
+    def _browse_basedir(self) -> None:
+        chosen = filedialog.askdirectory(title="Choose a base directory to run scripts from")
+        if chosen:
+            self.basedir_var.set(chosen)
+
     # ------------------------------------------------------------------
     # Project persistence
     # ------------------------------------------------------------------
@@ -652,6 +689,8 @@ class QpyApp:
         self.stop_var.set(self.config.stop_on_failure)
         self.unbuffered_var.set(self.config.unbuffered)
         self.logdir_var.set(self.config.log_root)
+        self.basedir_var.set(self.config.base_dir or "")
+        self.pythonpath_var.set(self.config.add_cwd_to_pythonpath)
         self._on_mode_change()
         self.refresh_environments()
 
@@ -713,10 +752,11 @@ class TaskEditor(tk.Toplevel):
         row += 1
         ttk.Label(frm, text="Arguments:").grid(row=row, column=0, sticky=tk.W, **pad)
         self.args_var = tk.StringVar(value=" ".join(shlex.quote(a) for a in task.args))
-        ttk.Entry(frm, textvariable=self.args_var, width=48).grid(row=row, column=1, columnspan=2, sticky=tk.EW, **pad)
+        ttk.Entry(frm, textvariable=self.args_var, width=40).grid(row=row, column=1, sticky=tk.EW, **pad)
+        ttk.Button(frm, text="Flags…", command=self._configure_flags).grid(row=row, column=2, **pad)
 
         row += 1
-        ttk.Label(frm, text="Working dir:").grid(row=row, column=0, sticky=tk.W, **pad)
+        ttk.Label(frm, text="Run from\n(base dir):").grid(row=row, column=0, sticky=tk.W, **pad)
         self.cwd_var = tk.StringVar(value=task.cwd or "")
         ttk.Entry(frm, textvariable=self.cwd_var, width=40).grid(row=row, column=1, sticky=tk.EW, **pad)
         ttk.Button(frm, text="…", width=3, command=self._browse_cwd).grid(row=row, column=2, **pad)
@@ -794,6 +834,19 @@ class TaskEditor(tk.Toplevel):
         if path:
             self.cwd_var.set(path)
 
+    def _configure_flags(self) -> None:
+        path = self.path_var.get().strip()
+        if not path:
+            messagebox.showerror("Flags", "Set the script path first.", parent=self)
+            return
+        try:
+            current = shlex.split(self.args_var.get())
+        except ValueError:
+            current = []
+        new_args = FlagsDialog.edit(self, path, current)
+        if new_args is not None:
+            self.args_var.set(" ".join(shlex.quote(a) for a in new_args))
+
     def _resolve_env_choice(self) -> Optional[str]:
         label = self.env_combo.get()
         if label == DEFAULT_ENV_LABEL:
@@ -833,6 +886,158 @@ class TaskEditor(tk.Toplevel):
 
         self.app.refresh_tree()
         self.destroy()
+
+
+# ----------------------------------------------------------------------
+# Flags dialog
+# ----------------------------------------------------------------------
+
+
+class FlagsDialog(tk.Toplevel):
+    """A form for setting a script's command-line flags.
+
+    The script is parsed statically (never executed) for the arguments it
+    declares via argparse. Each argument gets an appropriate widget, pre-filled
+    from the current argument list. On *OK* it returns a freshly composed
+    argument list; on *Cancel* it returns ``None``.
+    """
+
+    def __init__(self, master, script_path: str, current_args: List[str]) -> None:
+        super().__init__(master)
+        self.title(f"Flags — {Path(script_path).name}")
+        self.transient(master)
+        self.resizable(False, True)
+        self.grab_set()
+        self.result: Optional[List[str]] = None
+
+        self._specs: List[ArgSpec] = []
+        self._widgets: Dict[str, object] = {}
+
+        outer = ttk.Frame(self, padding=10)
+        outer.pack(fill=tk.BOTH, expand=True)
+
+        try:
+            self._specs = extract_arguments(script_path)
+            error = None
+        except ArgspecError as exc:
+            error = str(exc)
+
+        if error:
+            ttk.Label(outer, text=f"Could not read flags:\n{error}",
+                      foreground="#dc2626", justify=tk.LEFT).pack(anchor=tk.W)
+        elif not self._specs:
+            ttk.Label(
+                outer,
+                text="No argparse arguments were detected in this script.\n"
+                     "You can still pass raw arguments below.",
+                justify=tk.LEFT,
+            ).pack(anchor=tk.W, pady=(0, 6))
+
+        values, extras = values_from_args(self._specs, current_args)
+
+        if self._specs:
+            canvas = tk.Canvas(outer, highlightthickness=0, height=min(360, 60 + 46 * len(self._specs)))
+            scroll = ttk.Scrollbar(outer, orient=tk.VERTICAL, command=canvas.yview)
+            form = ttk.Frame(canvas)
+            form.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+            canvas.create_window((0, 0), window=form, anchor="nw")
+            canvas.configure(yscrollcommand=scroll.set)
+            canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+            scroll.pack(side=tk.RIGHT, fill=tk.Y)
+            self._build_form(form, values)
+
+        # Raw extra arguments (unknown flags, or anything the form can't cover).
+        raw = ttk.Frame(outer)
+        raw.pack(fill=tk.X, pady=(8, 0))
+        ttk.Label(raw, text="Extra raw arguments:").pack(side=tk.LEFT)
+        self._extra_var = tk.StringVar(value=" ".join(shlex.quote(a) for a in extras))
+        ttk.Entry(raw, textvariable=self._extra_var, width=30).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=4)
+
+        # Live preview of the resulting command-line.
+        self._preview_var = tk.StringVar()
+        ttk.Label(outer, textvariable=self._preview_var, foreground="#6b7280",
+                  wraplength=460, justify=tk.LEFT).pack(anchor=tk.W, pady=(8, 0))
+
+        btns = ttk.Frame(outer)
+        btns.pack(fill=tk.X, pady=(10, 0))
+        ttk.Button(btns, text="Cancel", command=self._cancel).pack(side=tk.RIGHT, padx=4)
+        ttk.Button(btns, text="OK", command=self._ok).pack(side=tk.RIGHT)
+
+        self._update_preview()
+        self.bind("<Return>", lambda e: self._ok())
+        self.bind("<Escape>", lambda e: self._cancel())
+
+    def _build_form(self, form: ttk.Frame, values: Dict[str, object]) -> None:
+        for r, spec in enumerate(self._specs):
+            label = spec.label + ("  *" if spec.required else "")
+            ttk.Label(form, text=label).grid(row=r, column=0, sticky=tk.W, padx=4, pady=3)
+
+            current = values.get(spec.dest)
+            if spec.is_flag:
+                var = tk.BooleanVar(value=bool(current))
+                var.trace_add("write", lambda *_: self._update_preview())
+                ttk.Checkbutton(form, variable=var).grid(row=r, column=1, sticky=tk.W, padx=4)
+                self._widgets[spec.dest] = ("flag", var)
+            elif spec.choices:
+                var = tk.StringVar(value=str(current) if current not in (None, "") else "")
+                var.trace_add("write", lambda *_: self._update_preview())
+                choices = ([""] if not spec.required else []) + list(spec.choices)
+                ttk.Combobox(form, textvariable=var, values=choices, state="readonly",
+                             width=28).grid(row=r, column=1, sticky=tk.EW, padx=4)
+                self._widgets[spec.dest] = ("value", var)
+            else:
+                var = tk.StringVar(value=str(current) if current not in (None,) else "")
+                var.trace_add("write", lambda *_: self._update_preview())
+                ttk.Entry(form, textvariable=var, width=30).grid(row=r, column=1, sticky=tk.EW, padx=4)
+                self._widgets[spec.dest] = ("value", var)
+
+            hint_bits = []
+            if spec.type:
+                hint_bits.append(spec.type)
+            if spec.default not in (None, ""):
+                hint_bits.append(f"default: {spec.default}")
+            hint = spec.help or ""
+            if hint_bits:
+                hint = (hint + "  " if hint else "") + "(" + ", ".join(hint_bits) + ")"
+            if hint:
+                ttk.Label(form, text=hint, foreground="#6b7280", wraplength=240,
+                          justify=tk.LEFT).grid(row=r, column=2, sticky=tk.W, padx=4)
+        form.columnconfigure(1, weight=1)
+
+    def _collect_values(self) -> Dict[str, object]:
+        result: Dict[str, object] = {}
+        for dest, (kind, var) in self._widgets.items():
+            result[dest] = var.get()
+        return result
+
+    def _extras(self) -> List[str]:
+        try:
+            return shlex.split(self._extra_var.get())
+        except ValueError:
+            return []
+
+    def _compose(self) -> List[str]:
+        return args_from_values(self._specs, self._collect_values(), self._extras())
+
+    def _update_preview(self, *_args) -> None:
+        args = self._compose()
+        shown = " ".join(shlex.quote(a) for a in args) if args else "(no arguments)"
+        self._preview_var.set("Result:  " + shown)
+
+    def _ok(self) -> None:
+        self.result = self._compose()
+        self.destroy()
+
+    def _cancel(self) -> None:
+        self.result = None
+        self.destroy()
+
+    @classmethod
+    def edit(cls, master, script_path: str, current_args: List[str]) -> Optional[List[str]]:
+        """Open the dialog modally and return the new args, or ``None``."""
+        dialog = cls(master, script_path, current_args)
+        master.wait_window(dialog)
+        return dialog.result
 
 
 def _open_in_file_manager(path: Path) -> None:
