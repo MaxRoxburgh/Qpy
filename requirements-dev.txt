@@ -1,0 +1,8 @@
+# Qpy has no runtime dependencies beyond the Python standard library
+# (including tkinter, which ships with CPython / conda).
+#
+# Optional extras:
+#   tkinterdnd2   -> drag script files from the file explorer into the GUI
+#   pytest        -> run the test suite
+tkinterdnd2>=0.3.0
+pytest>=7.0
